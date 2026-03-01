@@ -1,321 +1,76 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<meta charset="UTF-8">
-<title>Revisión de Artículo</title>
-<style>
-:root {
-  --bg: #f5f3ef;
-  --card: #ffffff;
-  --primary: #4a6fa5;
-  --primary-hover: #3b5c8a;
-  --text: #333;
-  --success: #4caf50;
-  --error: #d9534f;
-  --radius: 12px;
-}
-
-body {
-  margin: 0;
-  font-family: "Segoe UI", sans-serif;
-  background-color: var(--bg);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  height: 100vh;
-}
-
-.container {
-  background: var(--card);
-  padding: 40px;
-  border-radius: var(--radius);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
-  width: 100%;
-  max-width: 500px;
-}
-
-h2 {
-  margin-top: 0;
-  color: var(--text);
-  font-weight: 500;
-}
-
-p {
-  color: #666;
-  font-size: 14px;
-  margin-bottom: 25px;
-}
-
-/* --- Zona de Drag & Drop --- */
-#dropZone {
-  border: 2px dashed #c0bdb8;
-  border-radius: var(--radius);
-  background: #fafafa;
-  padding: 30px 20px;
-  text-align: center;
-  cursor: pointer;
-  transition: border-color 0.3s, background 0.3s;
-  margin-bottom: 15px;
-  position: relative;
-}
-
-#dropZone:hover,
-#dropZone.dragover {
-  border-color: var(--primary);
-  background: #eef2f9;
-}
-
-#dropZone.valid {
-  border-color: var(--success);
-  background: #f0faf0;
-}
-
-#dropZone.invalid {
-  border-color: var(--error);
-  background: #fdf4f4;
-}
-
-#dropZone .drop-icon {
-  font-size: 36px;
-  margin-bottom: 8px;
-}
-
-#dropZone .drop-label {
-  color: #666;
-  font-size: 14px;
-  margin: 0;
-}
-
-#dropZone .drop-label span {
-  color: var(--primary);
-  font-weight: 600;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-#pdfFile {
-  display: none;
-}
-
-#fileInfo {
-  font-size: 13px;
-  color: #555;
-  margin-bottom: 15px;
-  min-height: 18px;
-  text-align: center;
-}
-
-button {
-  width: 100%;
-  padding: 12px;
-  border: none;
-  border-radius: var(--radius);
-  background-color: var(--primary);
-  color: white;
-  font-size: 15px;
-  cursor: pointer;
-  transition: 0.3s;
-}
-
-button:hover {
-  background-color: var(--primary-hover);
-}
-
-/* --- Mensaje de feedback mejorado --- */
-.message {
-  margin-top: 15px;
-  font-size: 14px;
-  text-align: center;
-  padding: 10px 14px;
-  border-radius: 8px;
-  display: none; /* oculto hasta que haya algo que mostrar */
-}
-
-.message.error {
-  display: block;
-  background-color: #fdecea;
-  color: var(--error);
-  border: 1px solid #f5c6c5;
-}
-
-.message.success {
-  display: block;
-  background-color: #edf7ee;
-  color: #2e7d32;
-  border: 1px solid #b7dfb9;
-}
-</style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Revisión de Artículo | Portal de Autor</title>
+    <link rel="manifest" href="manifest.json">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
+<div class="status-bar" id="statusBar">
+    <span class="status-dot" id="statusDot"></span>
+    <span id="statusText">Verificando conexión...</span>
+    <button class="sync-btn" id="syncBtn" style="display:none" onclick="window.triggerSync()">↻ Sincronizar</button>
+</div>
+
 <div class="container">
-  <h2>Enviar nueva versión</h2>
-  <p>Sube tu artículo en PDF para que el revisor pueda evaluar los cambios realizados.</p>
+    <header class="app-header">
+        <div class="header-tag">PORTAL DE AUTOR</div>
+        <h1>Revisión de<br><em>Artículo</em></h1>
+        <p class="description">Sube la nueva versión de tu manuscrito. Funciona sin conexión — tus cambios se sincronizan automáticamente.</p>
+    </header>
 
-  <form id="uploadForm">
-    <div id="dropZone">
-      <div class="drop-icon">📄</div>
-      <p class="drop-label">
-        Arrastra tu PDF aquí o <span id="browseBtn">selecciona un archivo</span>
-      </p>
-    </div>
+    <form id="uploadForm">
+        <div class="form-group">
+            <label for="userComment">Notas de la versión</label>
+            <textarea id="userComment" rows="3" placeholder="Describe brevemente los cambios realizados..."></textarea>
+        </div>
 
-    <input type="file" id="pdfFile" accept="application/pdf" />
-    <div id="fileInfo"></div>
+        <div id="dropZone">
+            <div class="drop-inner">
+                <span class="drop-icon">📄</span>
+                <p class="drop-label">Arrastra tu PDF aquí o <span>explora archivos</span></p>
+                <p class="drop-hint">Máximo 10 MB · Solo PDF</p>
+            </div>
+        </div>
 
-    <button type="submit">Enviar al revisor</button>
-  </form>
+        <input type="file" id="pdfFile" accept="application/pdf" style="display:none;" />
+        <div id="fileInfo"></div>
 
-  <div id="feedbackMessage" class="message"></div>
+        <button type="submit" id="submitBtn">
+            <span class="btn-text">Enviar Revisión</span>
+            <span class="btn-loader" style="display:none">Subiendo...</span>
+        </button>
+    </form>
+
+    <div id="feedbackMessage" class="message" style="display:none;"></div>
+
+    <!-- Panel de revisiones pendientes -->
+    <section class="pending-section" id="pendingSection" style="display:none">
+        <h3>⏳ Pendientes de sincronización</h3>
+        <ul id="pendingList"></ul>
+    </section>
+
+    <!-- Historial de revisiones sincronizadas -->
+    <section class="history-section">
+        <h3>📋 Historial de revisiones</h3>
+        <div id="historyList"><p class="empty-msg">No hay revisiones aún.</p></div>
+    </section>
 </div>
 
 <script>
-const MAX_SIZE_MB = 10;
-const MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024;
-
-// ─── ValidationService ────────────────────────────────────────────────────────
-
-function validatePDFBasic(file) {
-  if (!file) return "Debes seleccionar un archivo.";
-  if (file.type !== "application/pdf") return "El archivo no es un PDF. Solo se aceptan archivos .pdf";
-  if (file.size > MAX_SIZE_BYTES) return `El archivo supera el límite de ${MAX_SIZE_MB}MB.`;
-  return null;
-}
-
-function validatePDFSignature(file) {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = function(e) {
-      const arr = new Uint8Array(e.target.result);
-      // Firma mágica de todo PDF: %PDF → 0x25 0x50 0x44 0x46
-      const isPDF = arr[0] === 0x25 && arr[1] === 0x50 &&
-                    arr[2] === 0x44 && arr[3] === 0x46;
-      resolve(isPDF ? null : "El archivo no es un PDF válido (firma incorrecta).");
-    };
-    reader.onerror = () => resolve("No se pudo leer el archivo.");
-    reader.readAsArrayBuffer(file.slice(0, 4));
-  });
-}
-
-// ─── ArticleManager ───────────────────────────────────────────────────────────
-
-function saveArticleMetadata(file) {
-  const article = {
-    id: Date.now(),
-    fileName: file.name,
-    uploadDate: new Date().toISOString(),
-    status: "En revisión"
-  };
-  const articles = JSON.parse(localStorage.getItem("articles")) || [];
-  articles.push(article);
-  localStorage.setItem("articles", JSON.stringify(articles));
-}
-
-// ─── UI Helpers ───────────────────────────────────────────────────────────────
-
-const dropZone    = document.getElementById("dropZone");
-const fileInput   = document.getElementById("pdfFile");
-const fileInfo    = document.getElementById("fileInfo");
-const messageDiv  = document.getElementById("feedbackMessage");
-
-let selectedFile = null;
-
-function showError(msg) {
-  messageDiv.className = "message error";
-  messageDiv.textContent = "❌ " + msg;
-  dropZone.classList.remove("valid");
-  dropZone.classList.add("invalid");
-}
-
-function showSuccess(msg) {
-  messageDiv.className = "message success";
-  messageDiv.textContent = "✅ " + msg;
-  dropZone.classList.remove("invalid");
-  dropZone.classList.add("valid");
-}
-
-function clearFeedback() {
-  messageDiv.className = "message";
-  messageDiv.textContent = "";
-  dropZone.classList.remove("valid", "invalid");
-}
-
-function setFile(file) {
-  selectedFile = file;
-  fileInfo.textContent = file
-    ? `📎 ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`
-    : "";
-  clearFeedback();
-}
-
-// ─── Drag & Drop ──────────────────────────────────────────────────────────────
-
-dropZone.addEventListener("dragover", (e) => {
-  e.preventDefault();
-  dropZone.classList.add("dragover");
-});
-
-dropZone.addEventListener("dragleave", () => {
-  dropZone.classList.remove("dragover");
-});
-
-dropZone.addEventListener("drop", (e) => {
-  e.preventDefault();
-  dropZone.classList.remove("dragover");
-
-  const file = e.dataTransfer.files[0];
-  const basicError = validatePDFBasic(file);
-  if (basicError) {
-    showError(basicError);
-    setFile(null);
-    return;
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js')
+        .then(() => console.log('SW registrado'))
+        .catch(err => console.warn('Error SW:', err));
+    });
   }
-  setFile(file);
-  showSuccess("Archivo reconocido. Presiona 'Enviar' cuando estés listo.");
-});
-
-// ─── Selector de archivo ──────────────────────────────────────────────────────
-
-document.getElementById("browseBtn").addEventListener("click", () => {
-  fileInput.click();
-});
-
-fileInput.addEventListener("change", () => {
-  const file = fileInput.files[0];
-  const basicError = validatePDFBasic(file);
-  if (basicError) {
-    showError(basicError);
-    setFile(null);
-    fileInput.value = "";
-    return;
-  }
-  setFile(file);
-  showSuccess("Archivo reconocido. Presiona 'Enviar' cuando estés listo.");
-});
-
-// ─── Submit ───────────────────────────────────────────────────────────────────
-
-document.getElementById("uploadForm").addEventListener("submit", async function(e) {
-  e.preventDefault();
-
-  // Validación básica
-  const basicError = validatePDFBasic(selectedFile);
-  if (basicError) { showError(basicError); return; }
-
-  // Validación de firma real del archivo
-  const signatureError = await validatePDFSignature(selectedFile);
-  if (signatureError) { showError(signatureError); return; }
-
-  // Todo correcto → guardar metadatos (sin subir el archivo)
-  saveArticleMetadata(selectedFile);
-  showSuccess("Artículo enviado correctamente al revisor.");
-
-  // Limpiar estado
-  selectedFile = null;
-  fileInput.value = "";
-  fileInfo.textContent = "";
-});
 </script>
-
+<script type="module" src="script.js"></script>
 </body>
 </html>
