@@ -1,8 +1,9 @@
-// ─── script.js — Offline-First con IndexedDB + Cloudinary + Firebase ──────────
+// ─── script.js — PeerFlow: Autor + Revisor + Editor ──────────────────────────
 import { initializeApp }             from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getFirestore, collection,
-         addDoc, getDocs, orderBy,
-         query }                     from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+         addDoc, getDocs, getDoc,
+         doc, updateDoc,
+         orderBy, query }            from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
 // ─── Firebase config ──────────────────────────────────────────────────────────
 const firebaseConfig = {
@@ -78,25 +79,33 @@ async function uploadToCloudinary(file) {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("upload_preset", CLOUDINARY_PRESET);
-
   const res  = await fetch(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD}/upload`, {
-    method: "POST",
-    body: formData
+    method: "POST", body: formData
   });
   if (!res.ok) throw new Error("Error al subir a Cloudinary");
   const data = await res.json();
   return data.secure_url;
 }
 
-// ─── Firestore save ───────────────────────────────────────────────────────────
+// ─── Firestore helpers ────────────────────────────────────────────────────────
 async function saveToFirestore(record) {
   await addDoc(collection(db, "revisiones"), {
-    name:    record.name,
-    comment: record.comment,
-    date:    record.date,
-    pdfUrl:  record.pdfUrl,
-    status:  "Enviado"
+    name:         record.name,
+    authorName:   record.authorName  || "",
+    articleTitle: record.articleTitle || record.name,
+    comment:      record.comment,
+    date:         record.date,
+    pdfUrl:       record.pdfUrl,
+    status:       "Enviado",
+    reviewers:    [],
+    reviews:      []
   });
+}
+
+async function getAllArticles() {
+  const q    = query(collection(db, "revisiones"), orderBy("date", "desc"));
+  const snap = await getDocs(q);
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
 
 // ─── DOM refs ─────────────────────────────────────────────────────────────────
@@ -114,7 +123,9 @@ const pendingSection = document.getElementById("pendingSection");
 const pendingList    = document.getElementById("pendingList");
 const historyList    = document.getElementById("historyList");
 
-let selectedFile = null;
+let selectedFile     = null;
+let activeFilter     = "all";
+let currentArticleId = null; // para modales
 
 // ─── UI helpers ───────────────────────────────────────────────────────────────
 function validateFile(file) {
@@ -131,24 +142,64 @@ function updateUI(file) {
 }
 
 function showMessage(msg, type) {
+  const icons = { success: "✓", error: "✕", offline: "📶" };
   messageDiv.className     = `message ${type}`;
-  messageDiv.textContent   = type === "success" ? `✓ ${msg}` : type === "offline" ? `📶 ${msg}` : `✕ ${msg}`;
+  messageDiv.textContent   = `${icons[type] || ""} ${msg}`;
   messageDiv.style.display = "block";
 }
 
 function setLoading(loading) {
-  submitBtn.disabled                                    = loading;
-  submitBtn.querySelector(".btn-text").style.display   = loading ? "none"  : "inline";
-  submitBtn.querySelector(".btn-loader").style.display = loading ? "inline": "none";
+  submitBtn.disabled = loading;
+  submitBtn.querySelector(".btn-text").style.display   = loading ? "none"   : "inline";
+  submitBtn.querySelector(".btn-loader").style.display = loading ? "inline" : "none";
+}
+
+function statusBadge(status) {
+  const map = {
+    "Enviado":    ["badge badge-sent",    "Enviado"],
+    "En Revisión":["badge badge-review",  "En Revisión"],
+    "Aceptado":   ["badge badge-decided", "Aceptado"],
+    "Rechazado":  ["badge badge-reject",  "Rechazado"],
+  };
+  const [cls, label] = map[status] || ["badge badge-default", status];
+  return `<span class="${cls}">${label}</span>`;
+}
+
+function daysLeft(deadline) {
+  if (!deadline) return null;
+  const diff = Math.ceil((new Date(deadline) - new Date()) / 86400000);
+  return diff;
 }
 
 // ─── Status bar ───────────────────────────────────────────────────────────────
 function updateStatusBar() {
   const online = navigator.onLine;
-  statusDot.className  = "status-dot " + (online ? "online" : "offline");
+  statusDot.className    = "status-dot " + (online ? "online" : "offline");
   statusText.textContent = online ? "Conectado — sincronización activa" : "Sin conexión — modo offline";
   syncBtn.style.display  = online ? "block" : "none";
 }
+
+// ─── Role tabs ────────────────────────────────────────────────────────────────
+document.querySelectorAll(".role-tab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    // Update tabs
+    document.querySelectorAll(".role-tab").forEach(t => {
+      t.classList.remove("active");
+      t.setAttribute("aria-selected", "false");
+    });
+    btn.classList.add("active");
+    btn.setAttribute("aria-selected", "true");
+
+    // Update panels
+    const role = btn.dataset.role;
+    document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+    document.getElementById(`panel-${role}`).classList.add("active");
+
+    // Render panel data
+    if (role === "revisor") renderReviewerPanel();
+    if (role === "editor")  renderEditorPanel();
+  });
+});
 
 // ─── Pending panel ────────────────────────────────────────────────────────────
 async function renderPending() {
@@ -160,41 +211,404 @@ async function renderPending() {
   pendingSection.style.display = "block";
   pendingList.innerHTML = items.map(item => `
     <li>
-      <span class="pending-name">📄 ${item.name}</span>
+      <span class="pending-name">◧ ${item.articleTitle || item.name}</span>
       <span class="pending-date">${new Date(item.date).toLocaleString("es-MX")}</span>
       <span class="pending-badge">PENDIENTE</span>
     </li>
   `).join("");
 }
 
-// ─── History panel ────────────────────────────────────────────────────────────
+// ─── History panel (Autor) ────────────────────────────────────────────────────
 async function renderHistory() {
   try {
-    const q      = query(collection(db, "revisiones"), orderBy("date", "desc"));
-    const snap   = await getDocs(q);
-    if (snap.empty) { historyList.innerHTML = '<p class="empty-msg">No hay revisiones aún.</p>'; return; }
-    historyList.innerHTML = snap.docs.map(doc => {
-      const d = doc.data();
-      return `
-        <div class="history-item">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <span class="h-name">📄 ${d.name}</span>
-            <span class="h-badge">${d.status}</span>
-          </div>
-          ${d.comment ? `<p class="h-comment">${d.comment}</p>` : ""}
-          <div class="h-meta">
-            <span>🕐 ${new Date(d.date).toLocaleString("es-MX")}</span>
-            ${d.pdfUrl ? `<a class="h-link" href="${d.pdfUrl}" target="_blank">Ver PDF ↗</a>` : ""}
-          </div>
+    const articles = await getAllArticles();
+    if (!articles.length) {
+      historyList.innerHTML = '<p class="empty-msg">No hay envíos aún.</p>';
+      return;
+    }
+    historyList.innerHTML = articles.map(d => `
+      <div class="history-item">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <span class="h-name">${d.articleTitle || d.name}</span>
+          ${statusBadge(d.status)}
         </div>
-      `;
-    }).join("");
+        ${d.authorName ? `<div style="font-size:12px;color:var(--muted)">por ${d.authorName}</div>` : ""}
+        ${d.comment    ? `<p class="h-comment">${d.comment}</p>` : ""}
+        <div class="h-meta">
+          <span>🕐 ${new Date(d.date).toLocaleString("es-MX")}</span>
+          ${d.pdfUrl ? `<a class="h-link" href="${d.pdfUrl}" target="_blank">Ver PDF ↗</a>` : ""}
+          ${d.reviews?.length ? `<span>💬 ${d.reviews.length} revisión(es)</span>` : ""}
+        </div>
+      </div>
+    `).join("");
   } catch (err) {
     historyList.innerHTML = '<p class="empty-msg">Sin conexión — historial no disponible.</p>';
   }
 }
 
-// ─── Sincronización: subir pendientes de IndexedDB a la nube ─────────────────
+// ─── REVISOR PANEL ────────────────────────────────────────────────────────────
+async function renderReviewerPanel() {
+  const listEl = document.getElementById("reviewerArticleList");
+  listEl.innerHTML = '<p class="empty-msg">Cargando...</p>';
+
+  try {
+    let articles = await getAllArticles();
+
+    // Sólo artículos que tienen revisores asignados
+    const assigned = articles.filter(a => a.reviewers && a.reviewers.length > 0);
+
+    if (activeFilter === "pending")    articles = assigned.filter(a => a.status === "Enviado");
+    else if (activeFilter === "inprogress") articles = assigned.filter(a => a.status === "En Revisión");
+    else if (activeFilter === "done")  articles = assigned.filter(a => ["Aceptado","Rechazado"].includes(a.status));
+    else articles = assigned;
+
+    if (!articles.length) {
+      listEl.innerHTML = '<p class="empty-msg">No hay artículos que coincidan.</p>';
+      return;
+    }
+
+    listEl.innerHTML = articles.map(a => {
+      const deadline = a.reviewers?.[0]?.deadline;
+      const days     = daysLeft(deadline);
+      const daysHtml = days !== null
+        ? `<span class="${days <= 3 ? "deadline-warn" : "deadline-ok"}">⏱ ${days >= 0 ? days + " días restantes" : "Vencido"}</span>`
+        : "";
+
+      return `
+        <div class="article-card" data-id="${a.id}" data-filter="${getFilterKey(a.status)}">
+          <div class="article-card-header">
+            <div class="article-card-title">${a.articleTitle || a.name}</div>
+            ${statusBadge(a.status)}
+          </div>
+          <div class="article-card-meta">
+            <span>✍ ${a.authorName || "Autor desconocido"}</span>
+            <span>📅 ${new Date(a.date).toLocaleDateString("es-MX")}</span>
+            ${daysHtml}
+          </div>
+          ${a.comment ? `<p style="font-size:13px;color:var(--text2)">${a.comment}</p>` : ""}
+          <div class="article-card-actions">
+            ${a.pdfUrl ? `<a href="${a.pdfUrl}" target="_blank" class="btn-ghost btn-sm">Ver PDF ↗</a>` : ""}
+            <button class="btn-primary btn-sm" onclick="openReviewModal('${a.id}')">
+              ${a.reviews?.length ? "Actualizar revisión" : "Escribir revisión"}
+            </button>
+          </div>
+        </div>
+      `;
+    }).join("");
+  } catch (err) {
+    listEl.innerHTML = '<p class="empty-msg">Error al cargar artículos.</p>';
+    console.error(err);
+  }
+}
+
+function getFilterKey(status) {
+  if (status === "Enviado") return "pending";
+  if (status === "En Revisión") return "inprogress";
+  if (["Aceptado","Rechazado"].includes(status)) return "done";
+  return "all";
+}
+
+// Filter chips
+document.querySelectorAll(".filter-chip").forEach(chip => {
+  chip.addEventListener("click", () => {
+    document.querySelectorAll(".filter-chip").forEach(c => c.classList.remove("active"));
+    chip.classList.add("active");
+    activeFilter = chip.dataset.filter;
+    renderReviewerPanel();
+  });
+});
+
+// ─── Modal de revisión ────────────────────────────────────────────────────────
+window.openReviewModal = async function(articleId) {
+  currentArticleId = articleId;
+  const modal = document.getElementById("reviewModal");
+  modal.style.display = "flex";
+
+  try {
+    const docRef  = doc(db, "revisiones", articleId);
+    const snap    = await getDoc(docRef);
+    const data    = snap.data();
+
+    document.getElementById("modalTitle").textContent = "Revisión: " + (data.articleTitle || data.name);
+    document.getElementById("modalArticleInfo").innerHTML = `
+      <strong>${data.articleTitle || data.name}</strong>
+      <span>Autor: ${data.authorName || "—"} &nbsp;·&nbsp; Enviado: ${new Date(data.date).toLocaleDateString("es-MX")}</span>
+    `;
+
+    // Precargar revisión anterior si existe
+    const prevReview = data.reviews?.find(r => r.latest);
+    if (prevReview) {
+      document.getElementById("reviewComments").value    = prevReview.comments || "";
+      document.getElementById("reviewConfidential").value = prevReview.confidential || "";
+      const radio = document.querySelector(`input[name="reviewDecision"][value="${prevReview.decision}"]`);
+      if (radio) radio.checked = true;
+    } else {
+      document.getElementById("reviewComments").value    = "";
+      document.getElementById("reviewConfidential").value = "";
+      document.querySelectorAll('input[name="reviewDecision"]').forEach(r => r.checked = false);
+    }
+  } catch (err) {
+    console.error(err);
+  }
+};
+
+window.closeReviewModal = function() {
+  document.getElementById("reviewModal").style.display = "none";
+  currentArticleId = null;
+};
+
+window.submitReview = async function() {
+  const decision     = document.querySelector('input[name="reviewDecision"]:checked')?.value;
+  const comments     = document.getElementById("reviewComments").value.trim();
+  const confidential = document.getElementById("reviewConfidential").value.trim();
+
+  if (!decision)  { alert("Por favor selecciona una decisión."); return; }
+  if (!comments)  { alert("Por favor escribe tus comentarios."); return; }
+
+  const btn = document.getElementById("submitReviewBtn");
+  btn.disabled = true;
+  btn.querySelector(".btn-text").style.display   = "none";
+  btn.querySelector(".btn-loader").style.display = "inline";
+
+  try {
+    const docRef = doc(db, "revisiones", currentArticleId);
+    const snap   = await getDoc(docRef);
+    const data   = snap.data();
+
+    const reviews = (data.reviews || []).map(r => ({ ...r, latest: false }));
+    reviews.push({
+      decision, comments, confidential,
+      date:   new Date().toISOString(),
+      latest: true
+    });
+
+    const newStatus = {
+      accept: "En Revisión",
+      minor:  "En Revisión",
+      major:  "En Revisión",
+      reject: "En Revisión"
+    }[decision] || "En Revisión";
+
+    await updateDoc(docRef, { reviews, status: newStatus });
+
+    closeReviewModal();
+    renderReviewerPanel();
+    alert("Revisión enviada correctamente.");
+  } catch (err) {
+    alert("Error al enviar: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.querySelector(".btn-text").style.display   = "inline";
+    btn.querySelector(".btn-loader").style.display = "none";
+  }
+};
+
+// ─── EDITOR PANEL ─────────────────────────────────────────────────────────────
+window.renderEditorPanel = async function() {
+  const listEl = document.getElementById("editorArticleList");
+  listEl.innerHTML = '<p class="empty-msg">Cargando...</p>';
+
+  try {
+    const articles = await getAllArticles();
+
+    // Stats
+    document.getElementById("statTotal").textContent    = articles.length;
+    document.getElementById("statPending").textContent  = articles.filter(a => a.status === "Enviado").length;
+    document.getElementById("statInReview").textContent = articles.filter(a => a.status === "En Revisión").length;
+    document.getElementById("statDecided").textContent  = articles.filter(a => ["Aceptado","Rechazado"].includes(a.status)).length;
+
+    if (!articles.length) {
+      listEl.innerHTML = '<p class="empty-msg">No hay artículos aún.</p>';
+      return;
+    }
+
+    listEl.innerHTML = articles.map(a => {
+      const reviewersHtml = a.reviewers?.length
+        ? `<div class="reviewer-chips">${a.reviewers.map(r => `<span class="reviewer-chip">👤 ${r.name}</span>`).join("")}</div>`
+        : `<span style="font-size:12px;color:var(--muted)">Sin revisores asignados</span>`;
+
+      const reviewsHtml = a.reviews?.length
+        ? `<span>💬 ${a.reviews.length} revisión(es) recibida(s)</span>`
+        : "";
+
+      return `
+        <div class="editor-article-row">
+          <div>
+            <div class="editor-row-title">${a.articleTitle || a.name}</div>
+            <div class="editor-row-meta">
+              <span>✍ ${a.authorName || "—"}</span>
+              <span>📅 ${new Date(a.date).toLocaleDateString("es-MX")}</span>
+              ${statusBadge(a.status)}
+              ${reviewsHtml}
+            </div>
+            ${reviewersHtml}
+          </div>
+          <div class="editor-row-actions">
+            ${a.pdfUrl ? `<a href="${a.pdfUrl}" target="_blank" class="btn-ghost btn-sm">PDF ↗</a>` : ""}
+            <button class="btn-ghost btn-sm" onclick="openAssignModal('${a.id}', \`${(a.articleTitle || a.name).replace(/`/g,"'")}\`)">
+              + Revisor
+            </button>
+            ${a.reviews?.length ? `<button class="btn-ghost btn-sm" onclick="viewReviews('${a.id}')">Ver revisiones</button>` : ""}
+            ${!["Aceptado","Rechazado"].includes(a.status)
+              ? `<button class="btn-primary btn-sm" onclick="openFinalModal('${a.id}', \`${(a.articleTitle || a.name).replace(/`/g,"'")}\`)">Decidir</button>`
+              : ""}
+          </div>
+        </div>
+      `;
+    }).join("");
+  } catch (err) {
+    listEl.innerHTML = '<p class="empty-msg">Error al cargar.</p>';
+    console.error(err);
+  }
+};
+
+// ─── Assign reviewer modal ────────────────────────────────────────────────────
+window.openAssignModal = function(articleId, title) {
+  currentArticleId = articleId;
+  document.getElementById("assignArticleName").textContent = title;
+  document.getElementById("reviewerEmail").value   = "";
+  document.getElementById("reviewerName").value    = "";
+
+  // Default deadline = 21 days from now
+  const d = new Date();
+  d.setDate(d.getDate() + 21);
+  document.getElementById("reviewDeadline").value = d.toISOString().split("T")[0];
+
+  document.getElementById("assignModal").style.display = "flex";
+};
+
+window.closeAssignModal = function() {
+  document.getElementById("assignModal").style.display = "none";
+  currentArticleId = null;
+};
+
+window.assignReviewer = async function() {
+  const name     = document.getElementById("reviewerName").value.trim();
+  const email    = document.getElementById("reviewerEmail").value.trim();
+  const deadline = document.getElementById("reviewDeadline").value;
+
+  if (!name || !email) { alert("Completa el nombre y email del revisor."); return; }
+
+  try {
+    const docRef = doc(db, "revisiones", currentArticleId);
+    const snap   = await getDoc(docRef);
+    const data   = snap.data();
+
+    const reviewers = data.reviewers || [];
+    reviewers.push({ name, email, deadline, assignedAt: new Date().toISOString() });
+
+    await updateDoc(docRef, { reviewers, status: "En Revisión" });
+
+    closeAssignModal();
+    renderEditorPanel();
+    alert(`Revisor ${name} asignado correctamente.`);
+  } catch (err) {
+    alert("Error al asignar: " + err.message);
+  }
+};
+
+// ─── Final decision modal ──────────────────────────────────────────────────────
+window.openFinalModal = function(articleId, title) {
+  currentArticleId = articleId;
+  document.getElementById("finalArticleName").textContent = title;
+  document.getElementById("finalNote").value = "";
+  document.querySelectorAll('input[name="finalDecision"]').forEach(r => r.checked = false);
+  document.getElementById("finalDecisionModal").style.display = "flex";
+};
+
+window.closeFinalModal = function() {
+  document.getElementById("finalDecisionModal").style.display = "none";
+  currentArticleId = null;
+};
+
+window.saveFinalDecision = async function() {
+  const decision = document.querySelector('input[name="finalDecision"]:checked')?.value;
+  const note     = document.getElementById("finalNote").value.trim();
+
+  if (!decision) { alert("Selecciona una decisión."); return; }
+
+  try {
+    const docRef = doc(db, "revisiones", currentArticleId);
+    await updateDoc(docRef, {
+      status: decision,
+      editorNote: note,
+      decidedAt: new Date().toISOString()
+    });
+    closeFinalModal();
+    renderEditorPanel();
+    alert(`Decisión "${decision}" guardada correctamente.`);
+  } catch (err) {
+    alert("Error: " + err.message);
+  }
+};
+
+// ─── View reviews (editor) ────────────────────────────────────────────────────
+window.viewReviews = async function(articleId) {
+  try {
+    const snap  = await getDoc(doc(db, "revisiones", articleId));
+    const data  = snap.data();
+    const revs  = data.reviews || [];
+
+    if (!revs.length) { alert("No hay revisiones aún."); return; }
+
+    const text = revs.map((r, i) => {
+      const decisionMap = { accept: "Aceptar", minor: "Rev. Menor", major: "Rev. Mayor", reject: "Rechazar" };
+      return `── Revisión ${i+1} ──\nDecisión: ${decisionMap[r.decision] || r.decision}\nComentarios: ${r.comments}\nFecha: ${new Date(r.date).toLocaleString("es-MX")}`;
+    }).join("\n\n");
+
+    alert(text);
+  } catch (err) {
+    alert("Error al cargar revisiones.");
+  }
+};
+
+// ─── Form submit (Autor) ──────────────────────────────────────────────────────
+document.getElementById("uploadForm").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!selectedFile) { showMessage("Por favor, selecciona un PDF primero.", "error"); return; }
+
+  setLoading(true);
+
+  const record = {
+    name:         selectedFile.name,
+    authorName:   document.getElementById("authorName").value.trim(),
+    articleTitle: document.getElementById("articleTitle").value.trim() || selectedFile.name,
+    comment:      commentInput.value.trim(),
+    date:         new Date().toISOString(),
+    pdfUrl:       null,
+    status:       "Pendiente"
+  };
+
+  if (navigator.onLine) {
+    try {
+      record.pdfUrl = await uploadToCloudinary(selectedFile);
+      await saveToFirestore({ ...record, status: "Enviado" });
+      showMessage("¡Artículo enviado con éxito!", "success");
+      await renderHistory();
+    } catch (err) {
+      console.error(err);
+      showMessage("Error al subir: " + err.message, "error");
+    }
+  } else {
+    try {
+      record.pdfBase64 = await fileToBase64(selectedFile);
+      await saveToIndexedDB(record);
+      showMessage("Sin conexión — el artículo se enviará cuando vuelva el internet.", "offline");
+      await renderPending();
+    } catch (err) {
+      showMessage("No se pudo guardar localmente: " + err.message, "error");
+    }
+  }
+
+  setLoading(false);
+  updateUI(null);
+  commentInput.value = "";
+  fileInput.value    = "";
+  document.getElementById("authorName").value    = "";
+  document.getElementById("articleTitle").value  = "";
+};
+
+// ─── Sincronización ───────────────────────────────────────────────────────────
 async function syncPending() {
   const items = await getAllPending();
   if (items.length === 0) return;
@@ -202,17 +616,12 @@ async function syncPending() {
   let synced = 0;
   for (const item of items) {
     try {
-      // Los registros offline no tienen pdfUrl todavía (se guardó sin subir)
-      // Si tiene pdfBase64, subirlo ahora; si ya tiene pdfUrl, solo guardar en Firestore
       let pdfUrl = item.pdfUrl;
-
       if (!pdfUrl && item.pdfBase64) {
-        // Reconstruir File desde base64 guardado
         const blob = base64ToBlob(item.pdfBase64, "application/pdf");
         const file = new File([blob], item.name, { type: "application/pdf" });
-        pdfUrl     = await uploadToCloudinary(file);
+        pdfUrl = await uploadToCloudinary(file);
       }
-
       await saveToFirestore({ ...item, pdfUrl });
       await deleteFromIndexedDB(item.localId);
       synced++;
@@ -222,13 +631,21 @@ async function syncPending() {
   }
 
   if (synced > 0) {
-    showMessage(`✓ ${synced} revisión(es) sincronizada(s) con éxito.`, "success");
+    showMessage(`${synced} revisión(es) sincronizada(s) con éxito.`, "success");
     await renderPending();
     await renderHistory();
   }
 }
 
-// ─── Helpers base64 ───────────────────────────────────────────────────────────
+window.triggerSync = async () => {
+  syncBtn.textContent = "↻ Sincronizando...";
+  syncBtn.disabled    = true;
+  await syncPending();
+  syncBtn.textContent = "↻ Sincronizar";
+  syncBtn.disabled    = false;
+};
+
+// ─── base64 helpers ───────────────────────────────────────────────────────────
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -239,8 +656,8 @@ function fileToBase64(file) {
 }
 
 function base64ToBlob(base64, mime) {
-  const bytes  = atob(base64);
-  const arr    = new Uint8Array(bytes.length);
+  const bytes = atob(base64);
+  const arr   = new Uint8Array(bytes.length);
   for (let i = 0; i < bytes.length; i++) arr[i] = bytes.charCodeAt(i);
   return new Blob([arr], { type: mime });
 }
@@ -263,62 +680,18 @@ fileInput.onchange = () => {
   err ? (showMessage(err, "error"), updateUI(null)) : updateUI(file);
 };
 
-// ─── Form submit ──────────────────────────────────────────────────────────────
-document.getElementById("uploadForm").onsubmit = async (e) => {
-  e.preventDefault();
-  if (!selectedFile) { showMessage("Por favor, selecciona un PDF primero.", "error"); return; }
-
-  setLoading(true);
-
-  const record = {
-    name:    selectedFile.name,
-    comment: commentInput.value.trim(),
-    date:    new Date().toISOString(),
-    pdfUrl:  null,
-    status:  "Pendiente"
-  };
-
-  if (navigator.onLine) {
-    // ── ONLINE: subir directo ─────────────────────────────────
-    try {
-      record.pdfUrl = await uploadToCloudinary(selectedFile);
-      await saveToFirestore({ ...record, status: "Enviado" });
-      showMessage("¡Archivo y comentario subidos con éxito!", "success");
-      await renderHistory();
-    } catch (err) {
-      console.error(err);
-      showMessage("Error al subir: " + err.message, "error");
-    }
-  } else {
-    // ── OFFLINE: guardar en IndexedDB con el PDF en base64 ────
-    try {
-      record.pdfBase64 = await fileToBase64(selectedFile);
-      await saveToIndexedDB(record);
-      showMessage("Sin conexión — la revisión se enviará cuando vuelva el internet.", "offline");
-      await renderPending();
-    } catch (err) {
-      showMessage("No se pudo guardar localmente: " + err.message, "error");
-    }
-  }
-
-  setLoading(false);
-  updateUI(null);
-  commentInput.value = "";
-  fileInput.value    = "";
-};
-
-// ─── Eventos de red ───────────────────────────────────────────────────────────
+// ─── Network events ───────────────────────────────────────────────────────────
 window.addEventListener("online",  () => { updateStatusBar(); syncPending(); });
 window.addEventListener("offline", () => { updateStatusBar(); });
 
-// ─── Exponer syncBtn ──────────────────────────────────────────────────────────
-window.triggerSync = async () => {
-  syncBtn.textContent = "↻ Sincronizando...";
-  syncBtn.disabled    = true;
-  await syncPending();
-  syncBtn.textContent = "↻ Sincronizar";
-  syncBtn.disabled    = false;
-};
+// ─── Service Worker ───────────────────────────────────────────────────────────
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js')
+      .then(reg => console.log("SW registrado:", reg.scope))
+      .catch(err => console.error("SW error:", err));
+  });
+}
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 updateStatusBar();

@@ -1,76 +1,303 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Revisión de Artículo | Portal de Autor</title>
-    <link rel="manifest" href="manifest.json">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Sistema de revisión por pares para revistas académicas. Portal para autores, revisores y editores.">
+<title>PeerFlow — Sistema de Revisión Académica</title>
+<link rel="manifest" href="manifest.json">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 
+<!-- STATUS BAR -->
 <div class="status-bar" id="statusBar">
-    <span class="status-dot" id="statusDot"></span>
-    <span id="statusText">Verificando conexión...</span>
-    <button class="sync-btn" id="syncBtn" style="display:none" onclick="window.triggerSync()">↻ Sincronizar</button>
+  <span class="status-dot" id="statusDot"></span>
+  <span id="statusText">Verificando conexión...</span>
+  <button class="sync-btn" id="syncBtn" style="display:none" onclick="window.triggerSync()" aria-label="Sincronizar">
+    ↻ Sincronizar
+  </button>
 </div>
 
-<div class="container">
+<!-- ROLE SELECTOR -->
+<div class="role-selector">
+  <div class="role-selector-inner">
+    <div class="brand">
+      <span class="brand-icon">◈</span>
+      <span class="brand-name">PeerFlow</span>
+    </div>
+    <nav class="role-tabs" role="tablist" aria-label="Selección de rol">
+      <button class="role-tab active" data-role="autor" role="tab" aria-selected="true" aria-controls="panel-autor">
+        <span class="tab-icon">✍</span>
+        <span class="tab-label">Autor</span>
+      </button>
+      <button class="role-tab" data-role="revisor" role="tab" aria-selected="false" aria-controls="panel-revisor">
+        <span class="tab-icon">🔍</span>
+        <span class="tab-label">Revisor</span>
+      </button>
+      <button class="role-tab" data-role="editor" role="tab" aria-selected="false" aria-controls="panel-editor">
+        <span class="tab-icon">📐</span>
+        <span class="tab-label">Editor</span>
+      </button>
+      <div class="tab-slider"></div>
+    </nav>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════ PANEL AUTOR ══════════════════════════════════ -->
+<main class="panel active" id="panel-autor" role="tabpanel" aria-labelledby="tab-autor">
+  <div class="container">
+
     <header class="app-header">
-        <div class="header-tag">PORTAL DE AUTOR</div>
-        <h1>Revisión de<br><em>Artículo</em></h1>
-        <p class="description">Sube la nueva versión de tu manuscrito. Funciona sin conexión — tus cambios se sincronizan automáticamente.</p>
+      <div class="header-eyebrow">Portal del Autor</div>
+      <h1>Envía tu<br><em>manuscrito</em></h1>
+      <p class="description">Sube tu artículo para revisión por pares. Funciona sin conexión — se sincroniza automáticamente.</p>
     </header>
 
-    <form id="uploadForm">
-        <div class="form-group">
-            <label for="userComment">Notas de la versión</label>
-            <textarea id="userComment" rows="3" placeholder="Describe brevemente los cambios realizados..."></textarea>
+    <form id="uploadForm" class="card">
+      <div class="form-group">
+        <label for="authorName">Tu nombre completo</label>
+        <input type="text" id="authorName" placeholder="Ej. Dr. Ana García López" autocomplete="name">
+      </div>
+
+      <div class="form-group">
+        <label for="articleTitle">Título del artículo</label>
+        <input type="text" id="articleTitle" placeholder="Título del manuscrito...">
+      </div>
+
+      <div class="form-group">
+        <label for="userComment">Notas de la versión</label>
+        <textarea id="userComment" rows="3" placeholder="Describe brevemente los cambios o el contexto del envío..."></textarea>
+      </div>
+
+      <div id="dropZone" role="button" tabindex="0" aria-label="Subir archivo PDF">
+        <div class="drop-inner">
+          <span class="drop-icon">◧</span>
+          <p class="drop-label">Arrastra tu PDF aquí o <span>explora archivos</span></p>
+          <p class="drop-hint">Máximo 10 MB · Solo PDF</p>
         </div>
+      </div>
 
-        <div id="dropZone">
-            <div class="drop-inner">
-                <span class="drop-icon">📄</span>
-                <p class="drop-label">Arrastra tu PDF aquí o <span>explora archivos</span></p>
-                <p class="drop-hint">Máximo 10 MB · Solo PDF</p>
-            </div>
-        </div>
+      <input type="file" id="pdfFile" accept="application/pdf" style="display:none;">
+      <div id="fileInfo"></div>
 
-        <input type="file" id="pdfFile" accept="application/pdf" style="display:none;" />
-        <div id="fileInfo"></div>
-
-        <button type="submit" id="submitBtn">
-            <span class="btn-text">Enviar Revisión</span>
-            <span class="btn-loader" style="display:none">Subiendo...</span>
-        </button>
+      <button type="submit" id="submitBtn" class="btn-primary">
+        <span class="btn-text">Enviar a Revisión</span>
+        <span class="btn-loader" style="display:none">Subiendo...</span>
+      </button>
     </form>
 
-    <div id="feedbackMessage" class="message" style="display:none;"></div>
+    <div id="feedbackMessage" class="message" style="display:none;" aria-live="polite"></div>
 
-    <!-- Panel de revisiones pendientes -->
     <section class="pending-section" id="pendingSection" style="display:none">
-        <h3>⏳ Pendientes de sincronización</h3>
-        <ul id="pendingList"></ul>
+      <h2 class="section-title">⏳ Pendientes de sincronización</h2>
+      <ul id="pendingList"></ul>
     </section>
 
-    <!-- Historial de revisiones sincronizadas -->
     <section class="history-section">
-        <h3>📋 Historial de revisiones</h3>
-        <div id="historyList"><p class="empty-msg">No hay revisiones aún.</p></div>
+      <h2 class="section-title">Mis envíos</h2>
+      <div id="historyList"><p class="empty-msg">No hay envíos aún.</p></div>
     </section>
-</div>
 
-<script>
-  if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('sw.js')
-        .then(() => console.log('SW registrado'))
-        .catch(err => console.warn('Error SW:', err));
-    });
-  }
-</script>
+  </div>
+</main>
+
+<!-- ══════════════════════════════════ PANEL REVISOR ══════════════════════════════════ -->
+<main class="panel" id="panel-revisor" role="tabpanel" aria-labelledby="tab-revisor">
+  <div class="container container--wide">
+
+    <header class="app-header">
+      <div class="header-eyebrow">Portal del Revisor</div>
+      <h1>Artículos<br><em>asignados</em></h1>
+      <p class="description">Revisa los manuscritos que te han sido asignados. Tienes 21 días para entregar tus comentarios.</p>
+    </header>
+
+    <!-- Filtros -->
+    <div class="filter-bar">
+      <button class="filter-chip active" data-filter="all">Todos</button>
+      <button class="filter-chip" data-filter="pending">Por revisar</button>
+      <button class="filter-chip" data-filter="inprogress">En progreso</button>
+      <button class="filter-chip" data-filter="done">Completados</button>
+    </div>
+
+    <!-- Lista de artículos asignados -->
+    <div id="reviewerArticleList" class="article-list">
+      <p class="empty-msg">No hay artículos asignados aún.</p>
+    </div>
+
+    <!-- Modal de revisión -->
+    <div id="reviewModal" class="modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-backdrop" onclick="closeReviewModal()"></div>
+      <div class="modal-content">
+        <div class="modal-header">
+          <h3 id="modalTitle">Revisión del Artículo</h3>
+          <button class="modal-close" onclick="closeReviewModal()" aria-label="Cerrar">✕</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="article-info-box" id="modalArticleInfo"></div>
+
+          <div class="form-group">
+            <label for="reviewDecision">Decisión de Revisión</label>
+            <div class="decision-grid">
+              <label class="decision-card" data-decision="accept">
+                <input type="radio" name="reviewDecision" value="accept">
+                <span class="dc-icon">✓</span>
+                <span class="dc-label">Aceptar</span>
+              </label>
+              <label class="decision-card" data-decision="minor">
+                <input type="radio" name="reviewDecision" value="minor">
+                <span class="dc-icon">△</span>
+                <span class="dc-label">Rev. Menor</span>
+              </label>
+              <label class="decision-card" data-decision="major">
+                <input type="radio" name="reviewDecision" value="major">
+                <span class="dc-icon">▽</span>
+                <span class="dc-label">Rev. Mayor</span>
+              </label>
+              <label class="decision-card" data-decision="reject">
+                <input type="radio" name="reviewDecision" value="reject">
+                <span class="dc-icon">✕</span>
+                <span class="dc-label">Rechazar</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="reviewComments">Comentarios para el Autor</label>
+            <textarea id="reviewComments" rows="6" placeholder="Escribe tus comentarios detallados aquí..."></textarea>
+          </div>
+
+          <div class="form-group">
+            <label for="reviewConfidential">Comentarios Confidenciales (solo editor)</label>
+            <textarea id="reviewConfidential" rows="3" placeholder="Notas privadas para el editor..."></textarea>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button class="btn-ghost" onclick="closeReviewModal()">Cancelar</button>
+          <button class="btn-primary" id="submitReviewBtn" onclick="submitReview()">
+            <span class="btn-text">Enviar Revisión</span>
+            <span class="btn-loader" style="display:none">Enviando...</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</main>
+
+<!-- ══════════════════════════════════ PANEL EDITOR ══════════════════════════════════ -->
+<main class="panel" id="panel-editor" role="tabpanel" aria-labelledby="tab-editor">
+  <div class="container container--wide">
+
+    <header class="app-header">
+      <div class="header-eyebrow">Portal del Editor</div>
+      <h1>Panel de<br><em>gestión</em></h1>
+      <p class="description">Supervisa todos los artículos, asigna revisores y toma decisiones finales.</p>
+    </header>
+
+    <!-- Stats -->
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-num" id="statTotal">—</div>
+        <div class="stat-label">Total enviados</div>
+      </div>
+      <div class="stat-card stat-card--warn">
+        <div class="stat-num" id="statPending">—</div>
+        <div class="stat-label">Esperando revisores</div>
+      </div>
+      <div class="stat-card stat-card--info">
+        <div class="stat-num" id="statInReview">—</div>
+        <div class="stat-label">En revisión</div>
+      </div>
+      <div class="stat-card stat-card--success">
+        <div class="stat-num" id="statDecided">—</div>
+        <div class="stat-label">Con decisión</div>
+      </div>
+    </div>
+
+    <!-- Tabla de artículos -->
+    <div class="editor-section">
+      <div class="section-header">
+        <h2 class="section-title">Todos los artículos</h2>
+        <button class="btn-ghost btn-sm" onclick="renderEditorPanel()">↻ Actualizar</button>
+      </div>
+      <div id="editorArticleList" class="editor-table-wrap">
+        <p class="empty-msg">Cargando artículos...</p>
+      </div>
+    </div>
+
+    <!-- Modal asignar revisor -->
+    <div id="assignModal" class="modal" style="display:none" role="dialog" aria-modal="true">
+      <div class="modal-backdrop" onclick="closeAssignModal()"></div>
+      <div class="modal-content modal-content--sm">
+        <div class="modal-header">
+          <h3>Asignar Revisor</h3>
+          <button class="modal-close" onclick="closeAssignModal()">✕</button>
+        </div>
+        <div class="modal-body">
+          <p id="assignArticleName" style="font-weight:600;margin-bottom:16px;color:var(--text)"></p>
+          <div class="form-group">
+            <label for="reviewerEmail">Email del Revisor</label>
+            <input type="email" id="reviewerEmail" placeholder="revisor@universidad.edu">
+          </div>
+          <div class="form-group">
+            <label for="reviewerName">Nombre del Revisor</label>
+            <input type="text" id="reviewerName" placeholder="Nombre completo">
+          </div>
+          <div class="form-group">
+            <label for="reviewDeadline">Fecha límite</label>
+            <input type="date" id="reviewDeadline">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-ghost" onclick="closeAssignModal()">Cancelar</button>
+          <button class="btn-primary" onclick="assignReviewer()">Asignar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal decisión final -->
+    <div id="finalDecisionModal" class="modal" style="display:none" role="dialog" aria-modal="true">
+      <div class="modal-backdrop" onclick="closeFinalModal()"></div>
+      <div class="modal-content modal-content--sm">
+        <div class="modal-header">
+          <h3>Decisión Final del Editor</h3>
+          <button class="modal-close" onclick="closeFinalModal()">✕</button>
+        </div>
+        <div class="modal-body">
+          <p id="finalArticleName" style="font-weight:600;margin-bottom:16px;color:var(--text)"></p>
+          <div class="decision-grid decision-grid--2">
+            <label class="decision-card" data-decision="accepted">
+              <input type="radio" name="finalDecision" value="Aceptado">
+              <span class="dc-icon">✓</span>
+              <span class="dc-label">Aceptar</span>
+            </label>
+            <label class="decision-card" data-decision="reject">
+              <input type="radio" name="finalDecision" value="Rechazado">
+              <span class="dc-icon">✕</span>
+              <span class="dc-label">Rechazar</span>
+            </label>
+          </div>
+          <div class="form-group" style="margin-top:16px">
+            <label for="finalNote">Nota al autor</label>
+            <textarea id="finalNote" rows="3" placeholder="Explica brevemente la decisión..."></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-ghost" onclick="closeFinalModal()">Cancelar</button>
+          <button class="btn-primary" onclick="saveFinalDecision()">Confirmar Decisión</button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</main>
+
 <script type="module" src="script.js"></script>
 </body>
 </html>

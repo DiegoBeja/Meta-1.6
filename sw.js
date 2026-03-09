@@ -1,5 +1,5 @@
 // ─── sw.js — Service Worker Offline-First ────────────────────────────────────
-const CACHE_NAME = 'revision-app-v2';
+const CACHE_NAME = 'peerflow-v1';
 const ASSETS = [
   './',
   './index.html',
@@ -8,7 +8,6 @@ const ASSETS = [
   './manifest.json'
 ];
 
-// Instalar y cachear assets estáticos
 self.addEventListener('install', (e) => {
   e.waitUntil(
     caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS))
@@ -16,7 +15,6 @@ self.addEventListener('install', (e) => {
   self.skipWaiting();
 });
 
-// Activar y limpiar caches viejos
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys().then(keys =>
@@ -26,28 +24,25 @@ self.addEventListener('activate', (e) => {
   self.clients.claim();
 });
 
-// Estrategia: Cache-first para assets, Network-first para API calls
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
 
-  // Dejar pasar las llamadas a Cloudinary y Firebase sin cachear
   if (url.hostname.includes('cloudinary.com') ||
       url.hostname.includes('firestore.googleapis.com') ||
-      url.hostname.includes('firebase')) {
+      url.hostname.includes('firebase') ||
+      url.hostname.includes('googleapis.com')) {
     e.respondWith(fetch(e.request));
     return;
   }
 
-  // Cache-first para assets locales
   e.respondWith(
     caches.match(e.request).then(cached => {
       if (cached) return cached;
       return fetch(e.request).then(response => {
-        // Cachear respuesta nueva
         const copy = response.clone();
         caches.open(CACHE_NAME).then(cache => cache.put(e.request, copy));
         return response;
-      }).catch(() => caches.match('./index.html')); // fallback offline
+      }).catch(() => caches.match('./index.html'));
     })
   );
 });
