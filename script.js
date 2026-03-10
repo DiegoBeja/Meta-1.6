@@ -31,9 +31,9 @@ function openDB() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (e) => {
-      const db = e.target.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: "localId", autoIncrement: true });
+      const idb = e.target.result;
+      if (!idb.objectStoreNames.contains(STORE_NAME)) {
+        idb.createObjectStore(STORE_NAME, { keyPath: "localId", autoIncrement: true });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -42,8 +42,8 @@ function openDB() {
 }
 
 async function saveToIndexedDB(record) {
-  const db    = await openDB();
-  const tx    = db.transaction(STORE_NAME, "readwrite");
+  const idb   = await openDB();
+  const tx    = idb.transaction(STORE_NAME, "readwrite");
   const store = tx.objectStore(STORE_NAME);
   return new Promise((resolve, reject) => {
     const req = store.add(record);
@@ -53,8 +53,8 @@ async function saveToIndexedDB(record) {
 }
 
 async function getAllPending() {
-  const db    = await openDB();
-  const tx    = db.transaction(STORE_NAME, "readonly");
+  const idb   = await openDB();
+  const tx    = idb.transaction(STORE_NAME, "readonly");
   const store = tx.objectStore(STORE_NAME);
   return new Promise((resolve, reject) => {
     const req = store.getAll();
@@ -64,8 +64,8 @@ async function getAllPending() {
 }
 
 async function deleteFromIndexedDB(localId) {
-  const db    = await openDB();
-  const tx    = db.transaction(STORE_NAME, "readwrite");
+  const idb   = await openDB();
+  const tx    = idb.transaction(STORE_NAME, "readwrite");
   const store = tx.objectStore(STORE_NAME);
   return new Promise((resolve, reject) => {
     const req = store.delete(localId);
@@ -74,24 +74,58 @@ async function deleteFromIndexedDB(localId) {
   });
 }
 
+// ─── AbortController para cancelar subida ────────────────────────────────────
+let uploadController = null;
+
 // ─── Cloudinary upload ────────────────────────────────────────────────────────
 async function uploadToCloudinary(file) {
+  uploadController = new AbortController();
+
+  // Generamos un public_id único con extensión .pdf explícita
+  const timestamp = Date.now();
+  const safeName  = file.name.replace(/[^a-zA-Z0-9]/g, "_").replace(/_pdf$/i, "");
+  const publicId  = `peerflow_${timestamp}_${safeName}`;
+
   const formData = new FormData();
   formData.append("file", file);
   formData.append("upload_preset", CLOUDINARY_PRESET);
-  const res  = await fetch(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD}/upload`, {
-    method: "POST", body: formData
-  });
+  formData.append("public_id", publicId);
+  // Forzar resource_type auto para que Cloudinary detecte PDF correctamente
+  formData.append("resource_type", "auto");
+
+  // Intentar subir como "auto" primero (detecta PDF automáticamente)
+  let res = await fetch(
+    `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD}/auto/upload`,
+    { method: "POST", body: formData, signal: uploadController.signal }
+  );
+
+  // Si falla con auto, intentar con raw
+  if (!res.ok) {
+    const formData2 = new FormData();
+    formData2.append("file", file);
+    formData2.append("upload_preset", CLOUDINARY_PRESET);
+    formData2.append("public_id", publicId);
+    res = await fetch(
+      `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD}/raw/upload`,
+      { method: "POST", body: formData2, signal: uploadController.signal }
+    );
+  }
+
   if (!res.ok) throw new Error("Error al subir a Cloudinary");
   const data = await res.json();
-  return data.secure_url;
+
+  // Construir URL final siempre con extensión .pdf
+  let url = data.secure_url;
+  if (!url.toLowerCase().endsWith(".pdf")) url += ".pdf";
+
+  return url;
 }
 
 // ─── Firestore helpers ────────────────────────────────────────────────────────
 async function saveToFirestore(record) {
   await addDoc(collection(db, "revisiones"), {
     name:         record.name,
-    authorName:   record.authorName  || "",
+    authorName:   record.authorName   || "",
     articleTitle: record.articleTitle || record.name,
     comment:      record.comment,
     date:         record.date,
@@ -125,7 +159,7 @@ const historyList    = document.getElementById("historyList");
 
 let selectedFile     = null;
 let activeFilter     = "all";
-let currentArticleId = null; // para modales
+let currentArticleId = null;
 
 // ─── UI helpers ───────────────────────────────────────────────────────────────
 function validateFile(file) {
@@ -137,9 +171,26 @@ function validateFile(file) {
 
 function updateUI(file) {
   selectedFile = file;
-  fileInfo.innerHTML = file ? `<strong>Seleccionado:</strong> ${file.name}` : "";
-  if (file) messageDiv.style.display = "none";
+  if (file) {
+    fileInfo.innerHTML = `
+      <span style="display:flex;align-items:center;gap:8px;">
+        <strong>Seleccionado:</strong> ${file.name}
+        <button type="button" onclick="clearFile()"
+          title="Quitar archivo"
+          style="background:none;border:none;cursor:pointer;color:var(--danger);
+                 font-size:16px;line-height:1;padding:0 2px;font-weight:700;">✕</button>
+      </span>`;
+    messageDiv.style.display = "none";
+  } else {
+    fileInfo.innerHTML = "";
+  }
 }
+
+window.clearFile = function() {
+  selectedFile     = null;
+  fileInput.value  = "";
+  fileInfo.innerHTML = "";
+};
 
 function showMessage(msg, type) {
   const icons = { success: "✓", error: "✕", offline: "📶" };
@@ -154,12 +205,18 @@ function setLoading(loading) {
   submitBtn.querySelector(".btn-loader").style.display = loading ? "inline" : "none";
 }
 
+// Mostrar/ocultar botón cancelar
+function setCancelVisible(visible) {
+  const btn = document.getElementById("cancelUploadBtn");
+  if (btn) btn.style.display = visible ? "inline-block" : "none";
+}
+
 function statusBadge(status) {
   const map = {
-    "Enviado":    ["badge badge-sent",    "Enviado"],
-    "En Revisión":["badge badge-review",  "En Revisión"],
-    "Aceptado":   ["badge badge-decided", "Aceptado"],
-    "Rechazado":  ["badge badge-reject",  "Rechazado"],
+    "Enviado":     ["badge badge-sent",    "Enviado"],
+    "En Revisión": ["badge badge-review",  "En Revisión"],
+    "Aceptado":    ["badge badge-decided", "Aceptado"],
+    "Rechazado":   ["badge badge-reject",  "Rechazado"],
   };
   const [cls, label] = map[status] || ["badge badge-default", status];
   return `<span class="${cls}">${label}</span>`;
@@ -167,9 +224,103 @@ function statusBadge(status) {
 
 function daysLeft(deadline) {
   if (!deadline) return null;
-  const diff = Math.ceil((new Date(deadline) - new Date()) / 86400000);
-  return diff;
+  return Math.ceil((new Date(deadline) - new Date()) / 86400000);
 }
+
+// ─── Visor PDF ────────────────────────────────────────────────────────────────
+function openPdfViewer(pdfUrl) {
+  const existing = document.getElementById("pdfViewerModal");
+  if (existing) existing.remove();
+
+  const modal = document.createElement("div");
+  modal.id = "pdfViewerModal";
+  modal.style.cssText = `
+    position:fixed;inset:0;z-index:1000;
+    display:flex;align-items:center;justify-content:center;
+    background:rgba(26,26,46,0.7);
+    backdrop-filter:blur(6px);
+    padding:16px;
+  `;
+
+  modal.innerHTML = `
+    <div style="
+      background:var(--surface);width:100%;max-width:960px;
+      height:calc(100vh - 32px);border-radius:16px;overflow:hidden;
+      display:flex;flex-direction:column;
+      box-shadow:0 24px 80px rgba(0,0,0,0.4);
+    ">
+      <div style="
+        display:flex;align-items:center;justify-content:space-between;
+        padding:11px 18px;border-bottom:1px solid var(--border);
+        flex-shrink:0;gap:10px;
+      ">
+        <span style="font-family:'DM Serif Display',serif;font-size:16px;color:var(--text);">
+          Visor de PDF
+        </span>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <a href="${pdfUrl}" target="_blank" rel="noopener"
+             style="font-size:12px;color:var(--accent);font-weight:600;text-decoration:none;
+                    border:1px solid var(--border);padding:4px 12px;border-radius:7px;
+                    background:var(--bg);">
+            Abrir en pestaña &#8599;
+          </a>
+          <button onclick="document.getElementById('pdfViewerModal').remove()"
+            style="background:none;border:none;font-size:21px;color:var(--muted);
+                   cursor:pointer;padding:2px 7px;border-radius:6px;line-height:1;">&#x2715;</button>
+        </div>
+      </div>
+
+      <div style="flex:1;position:relative;overflow:hidden;background:#525659;">
+        <div id="pdfSpinner" style="
+          position:absolute;inset:0;z-index:3;
+          display:flex;flex-direction:column;align-items:center;justify-content:center;
+          color:#fff;gap:12px;pointer-events:none;
+        ">
+          <div style="
+            width:38px;height:38px;
+            border:3px solid rgba(255,255,255,0.15);
+            border-top-color:#fff;border-radius:50%;
+            animation:pdfSpin .8s linear infinite;
+          "></div>
+          <div style="font-size:13px;opacity:0.8;">Cargando PDF...</div>
+        </div>
+
+        <object
+          id="pdfObject"
+          data="${pdfUrl}"
+          type="application/pdf"
+          style="width:100%;height:100%;border:none;display:block;">
+          <!-- Fallback si object no funciona -->
+          <div style="
+            display:flex;flex-direction:column;align-items:center;justify-content:center;
+            height:100%;color:#fff;gap:14px;text-align:center;padding:32px;
+          ">
+            <div style="font-size:15px;font-weight:600;">Tu navegador no puede mostrar el PDF aqui</div>
+            <a href="${pdfUrl}" target="_blank" rel="noopener"
+               style="background:#fff;color:#1a1a2e;font-weight:600;font-size:13px;
+                      padding:9px 22px;border-radius:9px;text-decoration:none;">
+              Abrir en nueva pestana &#8599;
+            </a>
+          </div>
+        </object>
+      </div>
+    </div>
+    <style>@keyframes pdfSpin{to{transform:rotate(360deg);}}</style>
+  `;
+
+  modal.addEventListener("click", e => { if (e.target === modal) modal.remove(); });
+  document.body.appendChild(modal);
+
+  // Ocultar spinner cuando el object cargue
+  const obj     = modal.querySelector("#pdfObject");
+  const spinner = modal.querySelector("#pdfSpinner");
+
+  obj.addEventListener("load", () => { spinner.style.display = "none"; });
+  // Timeout fallback por si load no dispara
+  setTimeout(() => { spinner.style.display = "none"; }, 3000);
+}
+
+window.openPdfViewer = openPdfViewer;
 
 // ─── Status bar ───────────────────────────────────────────────────────────────
 function updateStatusBar() {
@@ -182,7 +333,6 @@ function updateStatusBar() {
 // ─── Role tabs ────────────────────────────────────────────────────────────────
 document.querySelectorAll(".role-tab").forEach(btn => {
   btn.addEventListener("click", () => {
-    // Update tabs
     document.querySelectorAll(".role-tab").forEach(t => {
       t.classList.remove("active");
       t.setAttribute("aria-selected", "false");
@@ -190,12 +340,10 @@ document.querySelectorAll(".role-tab").forEach(btn => {
     btn.classList.add("active");
     btn.setAttribute("aria-selected", "true");
 
-    // Update panels
     const role = btn.dataset.role;
     document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
     document.getElementById(`panel-${role}`).classList.add("active");
 
-    // Render panel data
     if (role === "revisor") renderReviewerPanel();
     if (role === "editor")  renderEditorPanel();
   });
@@ -236,7 +384,12 @@ async function renderHistory() {
         ${d.comment    ? `<p class="h-comment">${d.comment}</p>` : ""}
         <div class="h-meta">
           <span>🕐 ${new Date(d.date).toLocaleString("es-MX")}</span>
-          ${d.pdfUrl ? `<a class="h-link" href="${d.pdfUrl}" target="_blank">Ver PDF ↗</a>` : ""}
+          ${d.pdfUrl
+            ? `<button class="h-link" onclick="openPdfViewer('${d.pdfUrl}')"
+                style="background:none;border:none;cursor:pointer;padding:0;font-family:inherit;">
+                Ver PDF ↗
+               </button>`
+            : ""}
           ${d.reviews?.length ? `<span>💬 ${d.reviews.length} revisión(es)</span>` : ""}
         </div>
       </div>
@@ -253,13 +406,11 @@ async function renderReviewerPanel() {
 
   try {
     let articles = await getAllArticles();
-
-    // Sólo artículos que tienen revisores asignados
     const assigned = articles.filter(a => a.reviewers && a.reviewers.length > 0);
 
-    if (activeFilter === "pending")    articles = assigned.filter(a => a.status === "Enviado");
+    if      (activeFilter === "pending")    articles = assigned.filter(a => a.status === "Enviado");
     else if (activeFilter === "inprogress") articles = assigned.filter(a => a.status === "En Revisión");
-    else if (activeFilter === "done")  articles = assigned.filter(a => ["Aceptado","Rechazado"].includes(a.status));
+    else if (activeFilter === "done")       articles = assigned.filter(a => ["Aceptado","Rechazado"].includes(a.status));
     else articles = assigned;
 
     if (!articles.length) {
@@ -287,7 +438,9 @@ async function renderReviewerPanel() {
           </div>
           ${a.comment ? `<p style="font-size:13px;color:var(--text2)">${a.comment}</p>` : ""}
           <div class="article-card-actions">
-            ${a.pdfUrl ? `<a href="${a.pdfUrl}" target="_blank" class="btn-ghost btn-sm">Ver PDF ↗</a>` : ""}
+            ${a.pdfUrl
+              ? `<button class="btn-ghost btn-sm" onclick="openPdfViewer('${a.pdfUrl}')">Ver PDF ↗</button>`
+              : ""}
             <button class="btn-primary btn-sm" onclick="openReviewModal('${a.id}')">
               ${a.reviews?.length ? "Actualizar revisión" : "Escribir revisión"}
             </button>
@@ -302,9 +455,9 @@ async function renderReviewerPanel() {
 }
 
 function getFilterKey(status) {
-  if (status === "Enviado") return "pending";
-  if (status === "En Revisión") return "inprogress";
-  if (["Aceptado","Rechazado"].includes(status)) return "done";
+  if (status === "Enviado")                         return "pending";
+  if (status === "En Revisión")                     return "inprogress";
+  if (["Aceptado","Rechazado"].includes(status))    return "done";
   return "all";
 }
 
@@ -325,9 +478,9 @@ window.openReviewModal = async function(articleId) {
   modal.style.display = "flex";
 
   try {
-    const docRef  = doc(db, "revisiones", articleId);
-    const snap    = await getDoc(docRef);
-    const data    = snap.data();
+    const docRef = doc(db, "revisiones", articleId);
+    const snap   = await getDoc(docRef);
+    const data   = snap.data();
 
     document.getElementById("modalTitle").textContent = "Revisión: " + (data.articleTitle || data.name);
     document.getElementById("modalArticleInfo").innerHTML = `
@@ -335,15 +488,14 @@ window.openReviewModal = async function(articleId) {
       <span>Autor: ${data.authorName || "—"} &nbsp;·&nbsp; Enviado: ${new Date(data.date).toLocaleDateString("es-MX")}</span>
     `;
 
-    // Precargar revisión anterior si existe
     const prevReview = data.reviews?.find(r => r.latest);
     if (prevReview) {
-      document.getElementById("reviewComments").value    = prevReview.comments || "";
+      document.getElementById("reviewComments").value     = prevReview.comments     || "";
       document.getElementById("reviewConfidential").value = prevReview.confidential || "";
       const radio = document.querySelector(`input[name="reviewDecision"][value="${prevReview.decision}"]`);
       if (radio) radio.checked = true;
     } else {
-      document.getElementById("reviewComments").value    = "";
+      document.getElementById("reviewComments").value     = "";
       document.getElementById("reviewConfidential").value = "";
       document.querySelectorAll('input[name="reviewDecision"]').forEach(r => r.checked = false);
     }
@@ -362,8 +514,8 @@ window.submitReview = async function() {
   const comments     = document.getElementById("reviewComments").value.trim();
   const confidential = document.getElementById("reviewConfidential").value.trim();
 
-  if (!decision)  { alert("Por favor selecciona una decisión."); return; }
-  if (!comments)  { alert("Por favor escribe tus comentarios."); return; }
+  if (!decision) { alert("Por favor selecciona una decisión."); return; }
+  if (!comments) { alert("Por favor escribe tus comentarios."); return; }
 
   const btn = document.getElementById("submitReviewBtn");
   btn.disabled = true;
@@ -376,20 +528,9 @@ window.submitReview = async function() {
     const data   = snap.data();
 
     const reviews = (data.reviews || []).map(r => ({ ...r, latest: false }));
-    reviews.push({
-      decision, comments, confidential,
-      date:   new Date().toISOString(),
-      latest: true
-    });
+    reviews.push({ decision, comments, confidential, date: new Date().toISOString(), latest: true });
 
-    const newStatus = {
-      accept: "En Revisión",
-      minor:  "En Revisión",
-      major:  "En Revisión",
-      reject: "En Revisión"
-    }[decision] || "En Revisión";
-
-    await updateDoc(docRef, { reviews, status: newStatus });
+    await updateDoc(docRef, { reviews, status: "En Revisión" });
 
     closeReviewModal();
     renderReviewerPanel();
@@ -411,7 +552,6 @@ window.renderEditorPanel = async function() {
   try {
     const articles = await getAllArticles();
 
-    // Stats
     document.getElementById("statTotal").textContent    = articles.length;
     document.getElementById("statPending").textContent  = articles.filter(a => a.status === "Enviado").length;
     document.getElementById("statInReview").textContent = articles.filter(a => a.status === "En Revisión").length;
@@ -431,6 +571,8 @@ window.renderEditorPanel = async function() {
         ? `<span>💬 ${a.reviews.length} revisión(es) recibida(s)</span>`
         : "";
 
+      const safeTitle = (a.articleTitle || a.name).replace(/`/g, "'").replace(/"/g, '&quot;');
+
       return `
         <div class="editor-article-row">
           <div>
@@ -444,13 +586,17 @@ window.renderEditorPanel = async function() {
             ${reviewersHtml}
           </div>
           <div class="editor-row-actions">
-            ${a.pdfUrl ? `<a href="${a.pdfUrl}" target="_blank" class="btn-ghost btn-sm">PDF ↗</a>` : ""}
-            <button class="btn-ghost btn-sm" onclick="openAssignModal('${a.id}', \`${(a.articleTitle || a.name).replace(/`/g,"'")}\`)">
+            ${a.pdfUrl
+              ? `<button class="btn-ghost btn-sm" onclick="openPdfViewer('${a.pdfUrl}')">PDF ↗</button>`
+              : ""}
+            <button class="btn-ghost btn-sm" onclick="openAssignModal('${a.id}', \`${safeTitle}\`)">
               + Revisor
             </button>
-            ${a.reviews?.length ? `<button class="btn-ghost btn-sm" onclick="viewReviews('${a.id}')">Ver revisiones</button>` : ""}
+            ${a.reviews?.length
+              ? `<button class="btn-ghost btn-sm" onclick="viewReviews('${a.id}')">Ver revisiones</button>`
+              : ""}
             ${!["Aceptado","Rechazado"].includes(a.status)
-              ? `<button class="btn-primary btn-sm" onclick="openFinalModal('${a.id}', \`${(a.articleTitle || a.name).replace(/`/g,"'")}\`)">Decidir</button>`
+              ? `<button class="btn-primary btn-sm" onclick="openFinalModal('${a.id}', \`${safeTitle}\`)">Decidir</button>`
               : ""}
           </div>
         </div>
@@ -466,10 +612,9 @@ window.renderEditorPanel = async function() {
 window.openAssignModal = function(articleId, title) {
   currentArticleId = articleId;
   document.getElementById("assignArticleName").textContent = title;
-  document.getElementById("reviewerEmail").value   = "";
-  document.getElementById("reviewerName").value    = "";
+  document.getElementById("reviewerEmail").value = "";
+  document.getElementById("reviewerName").value  = "";
 
-  // Default deadline = 21 days from now
   const d = new Date();
   d.setDate(d.getDate() + 21);
   document.getElementById("reviewDeadline").value = d.toISOString().split("T")[0];
@@ -507,7 +652,7 @@ window.assignReviewer = async function() {
   }
 };
 
-// ─── Final decision modal ──────────────────────────────────────────────────────
+// ─── Final decision modal ─────────────────────────────────────────────────────
 window.openFinalModal = function(articleId, title) {
   currentArticleId = articleId;
   document.getElementById("finalArticleName").textContent = title;
@@ -530,9 +675,9 @@ window.saveFinalDecision = async function() {
   try {
     const docRef = doc(db, "revisiones", currentArticleId);
     await updateDoc(docRef, {
-      status: decision,
+      status:     decision,
       editorNote: note,
-      decidedAt: new Date().toISOString()
+      decidedAt:  new Date().toISOString()
     });
     closeFinalModal();
     renderEditorPanel();
@@ -545,15 +690,15 @@ window.saveFinalDecision = async function() {
 // ─── View reviews (editor) ────────────────────────────────────────────────────
 window.viewReviews = async function(articleId) {
   try {
-    const snap  = await getDoc(doc(db, "revisiones", articleId));
-    const data  = snap.data();
-    const revs  = data.reviews || [];
+    const snap = await getDoc(doc(db, "revisiones", articleId));
+    const data = snap.data();
+    const revs = data.reviews || [];
 
     if (!revs.length) { alert("No hay revisiones aún."); return; }
 
     const text = revs.map((r, i) => {
-      const decisionMap = { accept: "Aceptar", minor: "Rev. Menor", major: "Rev. Mayor", reject: "Rechazar" };
-      return `── Revisión ${i+1} ──\nDecisión: ${decisionMap[r.decision] || r.decision}\nComentarios: ${r.comments}\nFecha: ${new Date(r.date).toLocaleString("es-MX")}`;
+      const dm = { accept: "Aceptar", minor: "Rev. Menor", major: "Rev. Mayor", reject: "Rechazar" };
+      return `── Revisión ${i+1} ──\nDecisión: ${dm[r.decision] || r.decision}\nComentarios: ${r.comments}\nFecha: ${new Date(r.date).toLocaleString("es-MX")}`;
     }).join("\n\n");
 
     alert(text);
@@ -562,12 +707,13 @@ window.viewReviews = async function(articleId) {
   }
 };
 
-// ─── Form submit (Autor) ──────────────────────────────────────────────────────
+// ─── Form submit ──────────────────────────────────────────────────────────────
 document.getElementById("uploadForm").onsubmit = async (e) => {
   e.preventDefault();
   if (!selectedFile) { showMessage("Por favor, selecciona un PDF primero.", "error"); return; }
 
   setLoading(true);
+  setCancelVisible(true);
 
   const record = {
     name:         selectedFile.name,
@@ -586,8 +732,12 @@ document.getElementById("uploadForm").onsubmit = async (e) => {
       showMessage("¡Artículo enviado con éxito!", "success");
       await renderHistory();
     } catch (err) {
-      console.error(err);
-      showMessage("Error al subir: " + err.message, "error");
+      if (err.name === "AbortError") {
+        showMessage("Subida cancelada.", "offline");
+      } else {
+        console.error(err);
+        showMessage("Error al subir: " + err.message, "error");
+      }
     }
   } else {
     try {
@@ -601,17 +751,27 @@ document.getElementById("uploadForm").onsubmit = async (e) => {
   }
 
   setLoading(false);
+  setCancelVisible(false);
+  uploadController = null;
   updateUI(null);
   commentInput.value = "";
   fileInput.value    = "";
-  document.getElementById("authorName").value    = "";
-  document.getElementById("articleTitle").value  = "";
+  document.getElementById("authorName").value   = "";
+  document.getElementById("articleTitle").value = "";
+};
+
+// Cancelar subida
+window.cancelUpload = function() {
+  if (uploadController) {
+    uploadController.abort();
+    uploadController = null;
+  }
 };
 
 // ─── Sincronización ───────────────────────────────────────────────────────────
 async function syncPending() {
   const items = await getAllPending();
-  if (items.length === 0) return;
+  if (!items.length) return;
 
   let synced = 0;
   for (const item of items) {
@@ -668,7 +828,8 @@ dropZone.ondragover  = (e) => { e.preventDefault(); dropZone.classList.add("drag
 dropZone.ondragleave = ()  => dropZone.classList.remove("dragover");
 
 dropZone.ondrop = (e) => {
-  e.preventDefault(); dropZone.classList.remove("dragover");
+  e.preventDefault();
+  dropZone.classList.remove("dragover");
   const file = e.dataTransfer.files[0];
   const err  = validateFile(file);
   err ? (showMessage(err, "error"), updateUI(null)) : updateUI(file);
@@ -685,9 +846,9 @@ window.addEventListener("online",  () => { updateStatusBar(); syncPending(); });
 window.addEventListener("offline", () => { updateStatusBar(); });
 
 // ─── Service Worker ───────────────────────────────────────────────────────────
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js')
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js")
       .then(reg => console.log("SW registrado:", reg.scope))
       .catch(err => console.error("SW error:", err));
   });
